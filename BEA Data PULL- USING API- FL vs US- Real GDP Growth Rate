@@ -1,0 +1,274 @@
+# ==============================================================================
+# PROJECT: REAL GDP GROWTH ANALYSIS - US VS. FLORIDA (ANNUAL & QUARTERLY)
+# ==============================================================================
+library(bea.R)
+library(tidyverse)
+library(plotly)
+
+# Define your unique BEA API key
+bea_key <- "B32A9304-E753-497A-AEB5-66DE05582567"
+
+# ==============================================================================
+# STEP 1: PULL & CONVERT NATIONAL GDP DATA (NIPA Table 1.1.1)
+# ==============================================================================
+
+# 1. Pull Annual National Data (1929+)
+annual_specs <- list(
+  UserID       = bea_key,
+  Method       = "GetData",
+  DataSetName  = "NIPA",
+  TableName    = "T10101",
+  Frequency    = "A",       # 'A' pulls Annual data
+  Year         = "X",       # 'X' pulls all historical data
+  ResultFormat = "JSON"
+)
+
+annual_raw <- beaGet(annual_specs, asWide = TRUE)
+
+annual_long <- annual_raw %>%
+  filter(LineNumber == 1) %>% # Headline GDP row
+  pivot_longer(
+    cols = starts_with("DataValue_"),
+    names_to = "TimePeriod",
+    values_to = "US_RGDP_GrowthRate"
+  ) %>%
+  mutate(
+    TimePeriod = str_replace(TimePeriod, "DataValue_", ""),
+    Frequency = "Annual"
+  ) %>%
+  dplyr::select(TimePeriod, US_RGDP_GrowthRate)
+
+# 2. Pull Quarterly National Data (1947Q1+)
+quarterly_specs <- list(
+  UserID       = bea_key,
+  Method       = "GetData",
+  DataSetName  = "NIPA",
+  TableName    = "T10101",   
+  Frequency    = "Q",        # 'Q' pulls Quarterly data
+  Year         = "X",        
+  ResultFormat = "JSON"
+)
+
+quarterly_raw <- beaGet(quarterly_specs, asWide = TRUE)
+
+quarterly_long <- quarterly_raw %>%
+  filter(LineNumber == 1) %>%
+  pivot_longer(
+    cols         = starts_with("DataValue_"),
+    names_to     = "TimePeriod",
+    values_to    = "US_RGDP_GrowthRate" 
+  ) %>%
+  mutate(
+    TimePeriod = str_replace(TimePeriod, "DataValue_", ""),
+    Frequency  = "Quarterly"
+  ) %>%
+  dplyr::select(TimePeriod, US_RGDP_GrowthRate)
+
+
+# ==============================================================================
+# STEP 2: PULL & CONVERT FLORIDA REGIONAL GDP DATA
+# ==============================================================================
+
+# 1. Pull Annual Florida Data
+fl_annual_specs <- list(
+  UserID       = bea_key,
+  Method       = "GetData",
+  DataSetName  = "Regional",   
+  TableName    = "SAGDP11",    # Percent change / growth rates
+  LineCode     = "1",          # Gross Domestic Product
+  GeoFips      = "FL",         
+  Year         = "ALL",        # "ALL" ensures Regional API stability
+  ResultFormat = "JSON"
+)
+
+fl_annual_raw  <- beaGet(fl_annual_specs, asWide = TRUE)
+
+fl_annual_long <- fl_annual_raw %>%
+  pivot_longer(
+    cols         = starts_with("DataValue_"),
+    names_to     = "TimePeriod",
+    values_to    = "FL_RGDP_GrowthRate"
+  ) %>%
+  mutate(
+    TimePeriod = str_replace(TimePeriod, "DataValue_", "")
+  ) %>%
+  dplyr::select(TimePeriod, FL_RGDP_GrowthRate)
+
+# 2. Pull Quarterly Florida Data
+fl_quarterly_specs <- list(
+  UserID       = bea_key,
+  Method       = "GetData",
+  DataSetName  = "Regional",
+  TableName    = "SQGDP11",    # Quarterly state growth rates
+  LineCode     = "1",          
+  GeoFips      = "FL",         
+  Year         = "ALL",        
+  ResultFormat = "JSON"
+)
+
+fl_quarterly_raw  <- beaGet(fl_quarterly_specs, asWide = TRUE)
+
+fl_quarterly_long <- fl_quarterly_raw %>%
+  pivot_longer(
+    cols         = starts_with("DataValue_"),
+    names_to     = "TimePeriod",
+    values_to    = "FL_RGDP_GrowthRate"
+  ) %>%
+  mutate(
+    TimePeriod = str_replace(TimePeriod, "DataValue_", "")
+  ) %>%
+  dplyr::select(TimePeriod, FL_RGDP_GrowthRate)
+
+
+# ==============================================================================
+# STEP 3: MERGE AND FORMAT CORE DATASETS
+# ==============================================================================
+
+# 1. Join and Format Annual Data (US + FL)
+combined_annual <- annual_long %>%
+  inner_join(fl_annual_long, by = "TimePeriod") %>%
+  mutate(
+    US_RGDP_GrowthRate = as.numeric(US_RGDP_GrowthRate),
+    FL_RGDP_GrowthRate = as.numeric(FL_RGDP_GrowthRate)
+  ) %>%
+  arrange(TimePeriod)
+
+# 2. Join and Format Quarterly Data (US + FL)
+combined_quarterly <- quarterly_long %>%
+  inner_join(fl_quarterly_long, by = "TimePeriod") %>%
+  mutate(
+    US_RGDP_GrowthRate = as.numeric(US_RGDP_GrowthRate),
+    FL_RGDP_GrowthRate = as.numeric(FL_RGDP_GrowthRate)
+  ) %>%
+  arrange(TimePeriod)
+
+
+# ==============================================================================
+# STEP 4: VISUALIZATION 1 - US VS. FLORIDA COMPREHENSIVE GROWTH
+# ==============================================================================
+
+# Build standardized date parsing for clean timeline mapping
+clean_quarterly <- combined_quarterly %>%
+  mutate(
+    Date = as.Date(paste0(substr(TimePeriod, 1, 4), "-", 
+                          (as.numeric(substr(TimePeriod, 6, 6)) * 3 - 2), "-01"))
+  )
+
+# Base styling for layout horizontal baselines
+zeroline_style <- list(color = "#cbd5e1", width = 1.5, dash = "dot")
+
+# Build Upper Grid: Annual Comparison Chart
+p_annual <- plot_ly(data = combined_annual) %>%
+  add_lines(x = ~TimePeriod, y = ~US_RGDP_GrowthRate, name = "US Annual", line = list(color = "#1e3a8a", width = 3)) %>%
+  add_lines(x = ~TimePeriod, y = ~FL_RGDP_GrowthRate, name = "FL Annual", line = list(color = "#ea580c", width = 3)) %>%
+  plotly::layout(
+    yaxis = list(title = "Growth Rate (%)", zeroline = TRUE, zerolinewidth = 1.5, zerolinecolor = "#cbd5e1"),
+    xaxis = list(title = "", tickangle = -45, dtick = 2)
+  )
+
+# Build Lower Grid: Quarterly Comparison Chart
+p_quarterly <- plot_ly(data = clean_quarterly) %>%
+  add_lines(x = ~Date, y = ~US_RGDP_GrowthRate, name = "US Quarterly", line = list(color = "#3b82f6", width = 1.5, dash = "dash")) %>%
+  add_lines(x = ~Date, y = ~FL_RGDP_GrowthRate, name = "FL Quarterly", line = list(color = "#f97316", width = 1.5, dash = "dash")) %>%
+  plotly::layout(
+    yaxis = list(title = "Growth Rate (%)", zeroline = TRUE, zerolinewidth = 1.5, zerolinecolor = "#cbd5e1"),
+    xaxis = list(title = "", type = "date", tickformat = "%Y")
+  )
+
+# Render combined subplots dashboard
+macro_dashboard <- subplot(p_annual, p_quarterly, nrows = 2, margin = 0.08, shareX = FALSE) %>%
+  plotly::layout(
+    title = list(text = "<b>Real GDP Growth Rate: US vs. Florida</b>", font = list(size = 18, color = "#1e293b")),
+    hovermode = "x unified",
+    legend = list(orientation = "h", y = -0.1, x = 0.5, xanchor = "center")
+  )
+
+# Render Chart 1
+macro_dashboard
+
+
+# ==============================================================================
+# STEP 5: POST-2019 FLORIDA GROWTH PREMIUM ANALYSIS
+# ==============================================================================
+
+# Isolate the post-2019 window and calculate outperformance spreads
+premium_analysis <- combined_quarterly %>%
+  mutate(
+    YearNum = as.numeric(substr(TimePeriod, 1, 4))
+  ) %>%
+  filter(YearNum >= 2019) %>%
+  mutate(FL_Premium = FL_RGDP_GrowthRate - US_RGDP_GrowthRate)
+
+# Compute console metrics
+avg_premium     <- mean(premium_analysis$FL_Premium, na.rm = TRUE)
+max_premium_row <- premium_analysis[which.max(premium_analysis$FL_Premium), ]
+
+# Output results to R session console
+cat("=== POST-2019 MACROECONOMIC SUMMARY ===\n")
+cat("Average Quarterly Florida Growth Premium:", round(avg_premium, 2), "percentage points\n")
+cat("Quarter with Widest Outperformance:", max_premium_row$TimePeriod, 
+    " (+", round(max_premium_row$FL_Premium, 2), "percentage points)\n")
+
+
+# ==============================================================================
+# STEP 6: VISUALIZATION 2 - FLORIDA GROWTH PREMIUM DASHBOARD
+# ==============================================================================
+
+# Format specific attributes for conditional styling on the premium bar chart
+premium_chart_data <- premium_analysis %>%
+  mutate(
+    PlotDate  = as.Date(paste0(YearNum, "-", (as.numeric(substr(TimePeriod, 6, 6)) * 3 - 2), "-01")),
+    BarColor  = if_else(FL_Premium >= 0, "#0d9488", "#e11d48"), # Teal for positive spread, crimson for negative
+    HoverText = paste0("<b>", TimePeriod, "</b><br>",
+                       "FL Premium: ", sprintf("%+.2f", FL_Premium), " pp<br>",
+                       "FL Growth: ", FL_RGDP_GrowthRate, "%<br>",
+                       "US Growth: ", US_RGDP_GrowthRate, "%")
+  ) %>%
+  arrange(PlotDate)
+
+# Generate conditional spread layout with tracking line geometry
+premium_plot <- plot_ly(data = premium_chart_data) %>%
+  add_bars(
+    x = ~PlotDate, 
+    y = ~FL_Premium,
+    marker = list(color = ~BarColor, line = list(width = 0.5, color = "#ffffff")),
+    text = ~HoverText,
+    hoverinfo = "text",
+    name = "Growth Premium"
+  ) %>%
+  add_lines(
+    x = ~PlotDate, 
+    y = ~FL_Premium,
+    line = list(color = "#475569", width = 2, shape = "spline"),
+    hoverinfo = "skip",
+    name = "Trend"
+  ) %>%
+  plotly::layout(
+    title = list(
+      text = "<b>The Florida Growth Premium (2019 - Present)</b><br><span style='font-size:12px;color:#64748b;'>Florida Real GDP Growth Rate minus United States National Average</span>",
+      font = list(size = 16, color = "#0f172a"),
+      x = 0, y = 0.95
+    ),
+    xaxis = list(
+      title = "",
+      type = "date",
+      tickformat = "%Y-Q%q",
+      dtick = "M3",
+      tickangle = -45,
+      gridcolor = "#f1f5f9"
+    ),
+    yaxis = list(
+      title = "Percentage Points (pp)",
+      zeroline = TRUE,
+      zerolinewidth = 2,
+      zerolinecolor = "#0f172a", 
+      gridcolor = "#f1f5f9"
+    ),
+    showlegend = FALSE,
+    plot_bgcolor = "#ffffff", 
+    paper_bgcolor = "#ffffff",
+    margin = list(t = 70, b = 60, l = 60, r = 40)
+  )
+
+# Render Chart 2
+premium_plot
